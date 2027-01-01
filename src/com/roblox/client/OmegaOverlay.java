@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
@@ -146,7 +147,8 @@ public class OmegaOverlay {
     }
 
     private static void attachOverlay(Activity activity) {
-        FrameLayout root = new FrameLayout(activity);
+        final FrameLayout root = new FrameLayout(activity);
+        root.setClickable(true);
         overlayRoot = root;
         buildUi(activity, root);
 
@@ -164,10 +166,23 @@ public class OmegaOverlay {
         lp.topMargin = dp(activity, 120);
         ((ViewGroup) decor).addView(root, lp);
         root.bringToFront();
-        Log.i(TAG, "Overlay attached to " + activity.getClass().getName() + " decor=" + decor.getClass().getName());
+        Log.i(TAG, "Overlay attached to " + activity.getClass().getName());
+
+        // Roblox может добавлять свои View позже; возвращаем оверлей наверх
+        root.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (overlayRoot != null) overlayRoot.bringToFront();
+            }
+        }, 1000);
+        root.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (overlayRoot != null) overlayRoot.bringToFront();
+            }
+        }, 3000);
     }
 
     private static void buildUi(final Activity activity, FrameLayout root) {
+        // Свёрнутая кнопка Ω
         TextView collapsed = new TextView(activity);
         collapsed.setText("Ω");
         collapsed.setTextSize(20);
@@ -176,9 +191,15 @@ public class OmegaOverlay {
         collapsed.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
         collapsed.setBackground(rounded(0xFF1769E0, 0xFF69B4FF, dp(activity, 22), dp(activity, 1)));
         collapsed.setOnTouchListener(new DragTouchListener(true));
+        FrameLayout.LayoutParams collapsedLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        collapsedLp.gravity = Gravity.TOP | Gravity.START;
+        collapsed.setLayoutParams(collapsedLp);
         collapsedView = collapsed;
 
+        // Панель
         LinearLayout panel = new LinearLayout(activity);
+        panel.setClickable(true);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 10));
         panel.setBackground(rounded(0xE6101622, 0xFF3A7BD5, dp(activity, 14), dp(activity, 1)));
@@ -186,9 +207,13 @@ public class OmegaOverlay {
         int screenW = activity.getResources().getDisplayMetrics().widthPixels;
         int panelW = Math.min(dp(activity, 340), screenW - dp(activity, 24));
         if (panelW < dp(activity, 220)) panelW = screenW - dp(activity, 16);
-        panel.setLayoutParams(new FrameLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        panelLp.gravity = Gravity.TOP | Gravity.START;
+        panel.setLayoutParams(panelLp);
         panelView = panel;
 
+        // Заголовок
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -199,30 +224,48 @@ public class OmegaOverlay {
         title.setText("Omega Executor");
         title.setTextSize(13);
         title.setTextColor(0xFFB8D6FF);
-        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        title.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         title.setOnTouchListener(new DragTouchListener(false));
         header.addView(title);
 
         TextView close = new TextView(activity);
         close.setText("×");
-        close.setTextSize(22);
+        close.setTextSize(24);
         close.setTextColor(0xFFFFFFFF);
-        close.setPadding(dp(activity, 8), dp(activity, 2), dp(activity, 8), dp(activity, 2));
+        close.setGravity(Gravity.CENTER);
+        close.setClickable(true);
+        close.setFocusable(true);
+        close.setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4));
+        close.setBackground(rounded(0xFF24324A, 0xFF4B6288, dp(activity, 6), dp(activity, 1)));
+        close.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         close.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { setPanelOpen(activity, false); }
+            @Override public void onClick(View v) {
+                Log.i(TAG, "Close button clicked");
+                setPanelOpen(activity, false);
+            }
         });
         header.addView(close);
         panel.addView(header);
 
+        // Поле ввода
         EditText field = new EditText(activity);
         field.setText(savedScript);
         field.setHint("Lua script...");
         field.setHintTextColor(0xFF7A8CA8);
         field.setTextColor(0xFFF2F7FF);
         field.setTextSize(12);
+        field.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setSingleLine(false);
         field.setMinLines(6);
         field.setMaxLines(10);
+        field.setFocusable(true);
+        field.setFocusableInTouchMode(true);
+        field.setClickable(true);
+        field.setCursorVisible(true);
         field.setGravity(Gravity.TOP | Gravity.START);
         field.setHorizontallyScrolling(false);
         field.setPadding(dp(activity, 8), dp(activity, 6), dp(activity, 8), dp(activity, 6));
@@ -238,9 +281,18 @@ public class OmegaOverlay {
                 savedScript = s == null ? "" : s.toString();
             }
         });
+        field.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                    showIme(activity, field);
+                }
+                return false;
+            }
+        });
         panel.addView(field);
         scriptField = field;
 
+        // Статус
         TextView status = new TextView(activity);
         status.setText("Ready");
         status.setTextSize(11);
@@ -252,11 +304,13 @@ public class OmegaOverlay {
         panel.addView(status);
         statusView = status;
 
+        // Кнопка Run
         Button run = new Button(activity);
         run.setText("Run");
         run.setAllCaps(false);
         run.setTextSize(14);
         run.setTextColor(0xFFFFFFFF);
+        run.setClickable(true);
         run.setBackground(rounded(0xFF0F6B4F, 0xFF3FC58E, dp(activity, 8), dp(activity, 1)));
         LinearLayout.LayoutParams runLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 44));
@@ -275,41 +329,44 @@ public class OmegaOverlay {
         collapsed.setVisibility(View.VISIBLE);
     }
 
+    private static void showIme(final Context ctx, final EditText field) {
+        if (field == null) return;
+        field.post(new Runnable() {
+            @Override public void run() {
+                try {
+                    field.requestFocus();
+                    field.setSelection(field.getText().length());
+                    InputMethodManager imm = (InputMethodManager)
+                            ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "showIme failed: " + t);
+                }
+            }
+        });
+    }
+
     private static void setPanelOpen(Context ctx, boolean open) {
         if (panelView == null || collapsedView == null) return;
         panelOpen = open;
         if (open) {
             collapsedView.setVisibility(View.GONE);
             panelView.setVisibility(View.VISIBLE);
-            if (scriptField != null) scriptField.requestFocus();
-            try {
-                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null && scriptField != null) imm.showSoftInput(scriptField, 0);
-            } catch (Throwable ignored) {}
-            panelView.post(new Runnable() {
-                @Override public void run() {
-                    if (overlayRoot == null) return;
-                    ViewGroup.LayoutParams raw = overlayRoot.getLayoutParams();
-                    if (raw instanceof FrameLayout.LayoutParams) {
-                        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
-                        Context c = overlayRoot.getContext();
-                        int maxLeft = Math.max(0, c.getResources().getDisplayMetrics().widthPixels - overlayRoot.getWidth());
-                        if (lp.leftMargin > maxLeft) {
-                            lp.leftMargin = maxLeft;
-                            overlayRoot.setLayoutParams(lp);
-                        }
-                    }
-                }
-            });
+            if (overlayRoot != null) overlayRoot.bringToFront();
+            showIme(ctx, scriptField);
         } else {
             try {
-                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                InputMethodManager imm = (InputMethodManager)
+                        ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
                 if (imm != null && scriptField != null) {
                     imm.hideSoftInputFromWindow(scriptField.getWindowToken(), 0);
                 }
             } catch (Throwable ignored) {}
             panelView.setVisibility(View.GONE);
             collapsedView.setVisibility(View.VISIBLE);
+            if (overlayRoot != null) overlayRoot.bringToFront();
         }
     }
 
