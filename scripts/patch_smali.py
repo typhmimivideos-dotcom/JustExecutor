@@ -2,13 +2,28 @@
 import pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
+
+# 1) Разрешение SYSTEM_ALERT_WINDOW в AndroidManifest.xml
+manifest_path = root / "AndroidManifest.xml"
+if manifest_path.exists():
+    mtext = manifest_path.read_text(encoding="utf-8")
+    if "android.permission.SYSTEM_ALERT_WINDOW" not in mtext:
+        idx = mtext.find("<application")
+        if idx != -1:
+            perm = '    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>\n'
+            mtext = mtext[:idx] + perm + mtext[idx:]
+            manifest_path.write_text(mtext, encoding="utf-8")
+            print("Patched AndroidManifest.xml with SYSTEM_ALERT_WINDOW")
+        else:
+            print("WARNING: <application not found in AndroidManifest.xml", file=sys.stderr)
+
+# 2) Инъекция вызова OmegaOverlay.install(...) в RobloxApplication
 candidates = list(root.glob("smali*/com/roblox/client/RobloxApplication.smali"))
 if not candidates:
     raise SystemExit("RobloxApplication.smali not found in smali* dirs")
 
 path = candidates[0]
 text = path.read_text(encoding="utf-8")
-
 
 def inject_after_super(src: str, method_regex: str, needle_parts, call_line: str):
     m = re.search(method_regex, src, re.M)
@@ -33,9 +48,7 @@ def inject_after_super(src: str, method_regex: str, needle_parts, call_line: str
     if insert_at is None:
         return src, False
     lines.insert(insert_at, call_line + "\n")
-    new_block = "".join(lines)
-    return src[:start] + new_block + src[end:], True
-
+    return src[:start] + "".join(lines) + src[end:], True
 
 text, ok = inject_after_super(
     text,
