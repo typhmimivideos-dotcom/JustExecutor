@@ -16,11 +16,7 @@ Java_com_roblox_client_OmegaNative_run(JNIEnv* env, jclass clazz, jstring script
     size_t len = strlen(cstr);
     LOGI("Native bridge reached, script len=%zu", len);
 
-    // Stage 1: только подтверждаем что мост работает.
-    // Stage 2 (позже): здесь будет поиск Luau функций в libroblox.so
-    // и вызов luau_load + lua_pcall.
-
-    char buf[128];
+    char buf[160];
     snprintf(buf, sizeof(buf), "Native OK, received %zu bytes", len);
 
     env->ReleaseStringUTFChars(script, cstr);
