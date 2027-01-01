@@ -30,6 +30,7 @@ public class OmegaOverlay {
     private static final String PKG = "com.roblox.client";
 
     private static boolean installed = false;
+    private static boolean retryStarted = false;
     private static String savedScript = "";
     private static boolean panelOpen = false;
 
@@ -41,46 +42,70 @@ public class OmegaOverlay {
     private static Activity currentActivity;
 
     public static synchronized void install(Context context) {
-        if (context == null) return;
-        Application app = null;
-        if (context instanceof Application) {
-            app = (Application) context;
-        } else if (context.getApplicationContext() instanceof Application) {
-            app = (Application) context.getApplicationContext();
-        }
-        if (app == null) return;
         if (installed) return;
+        Application app = resolveApplication(context);
+        if (app == null) {
+            Log.i(TAG, "Application context not ready in install(); scheduling retry");
+            scheduleRetry();
+            return;
+        }
         installed = true;
         app.registerActivityLifecycleCallbacks(new Lifecycle());
-        Log.i(TAG, "OmegaOverlay installed");
+        Log.i(TAG, "OmegaOverlay installed on " + app.getClass().getName());
     }
 
     public static void installFromStatic() {
+        install(null);
+    }
+
+    private static Application resolveApplication(Context context) {
+        if (context instanceof Application) {
+            return (Application) context;
+        }
+        if (context != null) {
+            try {
+                Context appCtx = context.getApplicationContext();
+                if (appCtx instanceof Application) {
+                    return (Application) appCtx;
+                }
+            } catch (Throwable ignored) {}
+        }
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Object app = at.getMethod("currentApplication").invoke(null);
-            if (app instanceof Context) {
-                install((Context) app);
-                return;
+            if (app instanceof Application) {
+                return (Application) app;
             }
-        } catch (Throwable t) {
-            Log.w(TAG, "installFromStatic: " + t);
-        }
-        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void scheduleRetry() {
+        if (retryStarted || installed) return;
+        retryStarted = true;
+        final Handler handler = new Handler(Looper.getMainLooper());
+        handler.postDelayed(new Runnable() {
             int attempts = 0;
             @Override public void run() {
-                if (++attempts > 100) return;
-                try {
-                    Class<?> at = Class.forName("android.app.ActivityThread");
-                    Object app = at.getMethod("currentApplication").invoke(null);
-                    if (app instanceof Context) {
-                        install((Context) app);
-                        return;
+                if (installed) return;
+                Application app = resolveApplication(null);
+                if (app != null) {
+                    synchronized (OmegaOverlay.class) {
+                        if (!installed) {
+                            installed = true;
+                            app.registerActivityLifecycleCallbacks(new Lifecycle());
+                            Log.i(TAG, "OmegaOverlay installed after retry on " + app.getClass().getName());
+                        }
                     }
-                } catch (Throwable ignored) {}
-                new Handler(Looper.getMainLooper()).postDelayed(this, 50);
+                    return;
+                }
+                if (++attempts < 300) {
+                    handler.postDelayed(this, 100);
+                } else {
+                    Log.e(TAG, "Gave up waiting for Application context");
+                }
             }
-        }, 50);
+        }, 100);
     }
 
     private static class Lifecycle implements Application.ActivityLifecycleCallbacks {
@@ -88,7 +113,11 @@ public class OmegaOverlay {
         @Override public void onActivityStarted(Activity a) {}
         @Override public void onActivityResumed(Activity a) {
             if (!PKG.equals(a.getPackageName())) return;
-            if (currentActivity == a && overlayRoot != null && overlayRoot.getParent() != null) return;
+            Log.i(TAG, "onActivityResumed: " + a.getClass().getName());
+            if (currentActivity == a && overlayRoot != null && overlayRoot.getParent() != null) {
+                overlayRoot.bringToFront();
+                return;
+            }
             detachOverlay();
             currentActivity = a;
             attachOverlay(a);
@@ -123,7 +152,7 @@ public class OmegaOverlay {
 
         View decor = activity.getWindow().getDecorView();
         if (!(decor instanceof ViewGroup)) {
-            Log.e(TAG, "DecorView is not ViewGroup");
+            Log.e(TAG, "DecorView is not ViewGroup: " + decor);
             return;
         }
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
@@ -134,11 +163,11 @@ public class OmegaOverlay {
         lp.leftMargin = dp(activity, 12);
         lp.topMargin = dp(activity, 120);
         ((ViewGroup) decor).addView(root, lp);
-        Log.i(TAG, "Overlay attached to " + activity.getClass().getName());
+        root.bringToFront();
+        Log.i(TAG, "Overlay attached to " + activity.getClass().getName() + " decor=" + decor.getClass().getName());
     }
 
     private static void buildUi(final Activity activity, FrameLayout root) {
-        // Collapsed button
         TextView collapsed = new TextView(activity);
         collapsed.setText("Ω");
         collapsed.setTextSize(20);
@@ -149,7 +178,6 @@ public class OmegaOverlay {
         collapsed.setOnTouchListener(new DragTouchListener(true));
         collapsedView = collapsed;
 
-        // Panel
         LinearLayout panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 10));
@@ -161,7 +189,6 @@ public class OmegaOverlay {
         panel.setLayoutParams(new FrameLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT));
         panelView = panel;
 
-        // Header
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -187,7 +214,6 @@ public class OmegaOverlay {
         header.addView(close);
         panel.addView(header);
 
-        // EditText
         EditText field = new EditText(activity);
         field.setText(savedScript);
         field.setHint("Lua script...");
@@ -215,7 +241,6 @@ public class OmegaOverlay {
         panel.addView(field);
         scriptField = field;
 
-        // Status
         TextView status = new TextView(activity);
         status.setText("Ready");
         status.setTextSize(11);
@@ -227,7 +252,6 @@ public class OmegaOverlay {
         panel.addView(status);
         statusView = status;
 
-        // Run button
         Button run = new Button(activity);
         run.setText("Run");
         run.setAllCaps(false);
