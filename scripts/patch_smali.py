@@ -3,7 +3,6 @@ import pathlib, re, sys
 
 root = pathlib.Path(sys.argv[1])
 
-# 1) Разрешение SYSTEM_ALERT_WINDOW в AndroidManifest.xml
 manifest_path = root / "AndroidManifest.xml"
 if manifest_path.exists():
     mtext = manifest_path.read_text(encoding="utf-8")
@@ -15,12 +14,11 @@ if manifest_path.exists():
             manifest_path.write_text(mtext, encoding="utf-8")
             print("Patched AndroidManifest.xml with SYSTEM_ALERT_WINDOW")
         else:
-            print("WARNING: <application not found in AndroidManifest.xml", file=sys.stderr)
+            print("WARNING: <application not found", file=sys.stderr)
 
-# 2) Инъекция вызова OmegaOverlay.install(...) в RobloxApplication
 candidates = list(root.glob("smali*/com/roblox/client/RobloxApplication.smali"))
 if not candidates:
-    raise SystemExit("RobloxApplication.smali not found in smali* dirs")
+    raise SystemExit("RobloxApplication.smali not found")
 
 path = candidates[0]
 text = path.read_text(encoding="utf-8")
