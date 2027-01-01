@@ -3,13 +3,17 @@ package com.roblox.client;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -17,6 +21,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -35,12 +40,16 @@ public class OmegaOverlay {
     private static String savedScript = "";
     private static boolean panelOpen = false;
 
+    private static boolean wmMode = false;
+    private static WindowManager wmEx;
+    private static WindowManager.LayoutParams wmParams;
     private static ViewGroup overlayRoot;
     private static View collapsedView;
     private static LinearLayout panelView;
     private static TextView statusView;
     private static EditText scriptField;
     private static Activity currentActivity;
+    private static Application appRef;
 
     public static synchronized void install(Context context) {
         if (installed) return;
@@ -51,32 +60,41 @@ public class OmegaOverlay {
             return;
         }
         installed = true;
+        appRef = app;
         app.registerActivityLifecycleCallbacks(new Lifecycle());
         Log.i(TAG, "OmegaOverlay installed on " + app.getClass().getName());
+
+        if (canDrawOverlays(app)) {
+            tryAttachWindowOverlay(app);
+        } else {
+            Log.w(TAG, "SYSTEM_ALERT_WINDOW not granted yet; waiting for Activity fallback");
+        }
     }
 
     public static void installFromStatic() {
         install(null);
     }
 
-    private static Application resolveApplication(Context context) {
-        if (context instanceof Application) {
-            return (Application) context;
+    private static boolean canDrawOverlays(Context ctx) {
+        try {
+            return Settings.canDrawOverlays(ctx);
+        } catch (Throwable t) {
+            return false;
         }
+    }
+
+    private static Application resolveApplication(Context context) {
+        if (context instanceof Application) return (Application) context;
         if (context != null) {
             try {
                 Context appCtx = context.getApplicationContext();
-                if (appCtx instanceof Application) {
-                    return (Application) appCtx;
-                }
+                if (appCtx instanceof Application) return (Application) appCtx;
             } catch (Throwable ignored) {}
         }
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             Object app = at.getMethod("currentApplication").invoke(null);
-            if (app instanceof Application) {
-                return (Application) app;
-            }
+            if (app instanceof Application) return (Application) app;
         } catch (Throwable ignored) {}
         return null;
     }
@@ -91,22 +109,55 @@ public class OmegaOverlay {
                 if (installed) return;
                 Application app = resolveApplication(null);
                 if (app != null) {
-                    synchronized (OmegaOverlay.class) {
-                        if (!installed) {
-                            installed = true;
-                            app.registerActivityLifecycleCallbacks(new Lifecycle());
-                            Log.i(TAG, "OmegaOverlay installed after retry on " + app.getClass().getName());
-                        }
-                    }
+                    install(app);
                     return;
                 }
-                if (++attempts < 300) {
-                    handler.postDelayed(this, 100);
-                } else {
-                    Log.e(TAG, "Gave up waiting for Application context");
-                }
+                if (++attempts < 300) handler.postDelayed(this, 100);
+                else Log.e(TAG, "Gave up waiting for Application context");
             }
         }, 100);
+    }
+
+    private static void tryAttachWindowOverlay(final Context ctx) {
+        if (overlayRoot != null || wmMode) return;
+        try {
+            WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) {
+                Log.e(TAG, "WindowManager null");
+                return;
+            }
+            buildUi(ctx);
+
+            int type = (Build.VERSION.SDK_INT >= 26)
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    type,
+                    flags,
+                    PixelFormat.TRANSLUCENT
+            );
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.x = dp(ctx, 12);
+            lp.y = dp(ctx, 120);
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+
+            wm.addView(overlayRoot, lp);
+            wmEx = wm;
+            wmParams = lp;
+            wmMode = true;
+            Log.i(TAG, "Window overlay attached type=" + type + " flags=0x" + Integer.toHexString(flags));
+        } catch (Throwable t) {
+            Log.e(TAG, "Window overlay attach failed", t);
+            overlayRoot = null;
+        }
     }
 
     private static class Lifecycle implements Application.ActivityLifecycleCallbacks {
@@ -114,82 +165,57 @@ public class OmegaOverlay {
         @Override public void onActivityStarted(Activity a) {}
         @Override public void onActivityResumed(Activity a) {
             if (!PKG.equals(a.getPackageName())) return;
-            Log.i(TAG, "onActivityResumed: " + a.getClass().getName());
-            if (currentActivity == a && overlayRoot != null && overlayRoot.getParent() != null) {
-                overlayRoot.bringToFront();
-                return;
-            }
-            detachOverlay();
             currentActivity = a;
-            attachOverlay(a);
+            if (overlayRoot == null && !wmMode) {
+                if (canDrawOverlays(a)) {
+                    tryAttachWindowOverlay(a);
+                } else {
+                    attachDecorOverlay(a);
+                }
+            }
         }
         @Override public void onActivityPaused(Activity a) {}
         @Override public void onActivityStopped(Activity a) {}
         @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
         @Override public void onActivityDestroyed(Activity a) {
-            if (currentActivity == a) detachOverlay();
+            if (currentActivity == a) currentActivity = null;
         }
     }
 
-    private static void detachOverlay() {
-        if (overlayRoot != null) {
-            ViewParent p = overlayRoot.getParent();
-            if (p instanceof ViewGroup) {
-                ((ViewGroup) p).removeView(overlayRoot);
-            }
+    private static void attachDecorOverlay(Activity activity) {
+        if (overlayRoot != null) return;
+        try {
+            buildUi(activity);
+            View decor = activity.getWindow().getDecorView();
+            if (!(decor instanceof ViewGroup)) return;
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.leftMargin = dp(activity, 12);
+            lp.topMargin = dp(activity, 120);
+            ((ViewGroup) decor).addView(overlayRoot, lp);
+            overlayRoot.bringToFront();
+            wmMode = false;
+            Log.i(TAG, "Decor overlay attached to " + activity.getClass().getName());
+        } catch (Throwable t) {
+            Log.e(TAG, "Decor overlay attach failed", t);
         }
-        overlayRoot = null;
-        collapsedView = null;
-        panelView = null;
-        statusView = null;
-        scriptField = null;
-        currentActivity = null;
     }
 
-    private static void attachOverlay(Activity activity) {
-        final FrameLayout root = new FrameLayout(activity);
+    private static void buildUi(Context ctx) {
+        FrameLayout root = new FrameLayout(ctx);
         root.setClickable(true);
         overlayRoot = root;
-        buildUi(activity, root);
 
-        View decor = activity.getWindow().getDecorView();
-        if (!(decor instanceof ViewGroup)) {
-            Log.e(TAG, "DecorView is not ViewGroup: " + decor);
-            return;
-        }
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.leftMargin = dp(activity, 12);
-        lp.topMargin = dp(activity, 120);
-        ((ViewGroup) decor).addView(root, lp);
-        root.bringToFront();
-        Log.i(TAG, "Overlay attached to " + activity.getClass().getName());
-
-        // Roblox может добавлять свои View позже; возвращаем оверлей наверх
-        root.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (overlayRoot != null) overlayRoot.bringToFront();
-            }
-        }, 1000);
-        root.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (overlayRoot != null) overlayRoot.bringToFront();
-            }
-        }, 3000);
-    }
-
-    private static void buildUi(final Activity activity, FrameLayout root) {
         // Свёрнутая кнопка Ω
-        TextView collapsed = new TextView(activity);
+        TextView collapsed = new TextView(ctx);
         collapsed.setText("Ω");
         collapsed.setTextSize(20);
         collapsed.setTextColor(0xFFFFFFFF);
         collapsed.setGravity(Gravity.CENTER);
-        collapsed.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
-        collapsed.setBackground(rounded(0xFF1769E0, 0xFF69B4FF, dp(activity, 22), dp(activity, 1)));
+        collapsed.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8));
+        collapsed.setBackground(rounded(0xFF1769E0, 0xFF69B4FF, dp(ctx, 22), dp(ctx, 1)));
         collapsed.setOnTouchListener(new DragTouchListener(true));
         FrameLayout.LayoutParams collapsedLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -198,59 +224,59 @@ public class OmegaOverlay {
         collapsedView = collapsed;
 
         // Панель
-        LinearLayout panel = new LinearLayout(activity);
+        LinearLayout panel = new LinearLayout(ctx);
         panel.setClickable(true);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 10));
-        panel.setBackground(rounded(0xE6101622, 0xFF3A7BD5, dp(activity, 14), dp(activity, 1)));
+        panel.setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 10));
+        panel.setBackground(rounded(0xE6101622, 0xFF3A7BD5, dp(ctx, 14), dp(ctx, 1)));
 
-        int screenW = activity.getResources().getDisplayMetrics().widthPixels;
-        int panelW = Math.min(dp(activity, 340), screenW - dp(activity, 24));
-        if (panelW < dp(activity, 220)) panelW = screenW - dp(activity, 16);
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        int panelW = Math.min(dp(ctx, 340), dm.widthPixels - dp(ctx, 24));
+        if (panelW < dp(ctx, 220)) panelW = dm.widthPixels - dp(ctx, 16);
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
         panelLp.gravity = Gravity.TOP | Gravity.START;
         panel.setLayoutParams(panelLp);
         panelView = panel;
 
-        // Заголовок
-        LinearLayout header = new LinearLayout(activity);
+        // Header
+        LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView title = new TextView(activity);
+        TextView title = new TextView(ctx);
         title.setText("Omega Executor");
         title.setTextSize(13);
         title.setTextColor(0xFFB8D6FF);
-        title.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         title.setOnTouchListener(new DragTouchListener(false));
         header.addView(title);
 
-        TextView close = new TextView(activity);
+        TextView close = new TextView(ctx);
         close.setText("×");
-        close.setTextSize(24);
+        close.setTextSize(22);
         close.setTextColor(0xFFFFFFFF);
         close.setGravity(Gravity.CENTER);
         close.setClickable(true);
         close.setFocusable(true);
-        close.setPadding(dp(activity, 12), dp(activity, 4), dp(activity, 12), dp(activity, 4));
-        close.setBackground(rounded(0xFF24324A, 0xFF4B6288, dp(activity, 6), dp(activity, 1)));
+        close.setMinWidth(dp(ctx, 40));
+        close.setMinHeight(dp(ctx, 40));
+        close.setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6));
+        close.setBackground(rounded(0xFF24324A, 0xFF4B6288, dp(ctx, 8), dp(ctx, 1)));
         close.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         close.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                Log.i(TAG, "Close button clicked");
-                setPanelOpen(activity, false);
+                Log.i(TAG, "Close clicked");
+                setPanelOpen(false);
             }
         });
         header.addView(close);
         panel.addView(header);
 
-        // Поле ввода
-        EditText field = new EditText(activity);
+        // EditText
+        EditText field = new EditText(ctx);
         field.setText(savedScript);
         field.setHint("Lua script...");
         field.setHintTextColor(0xFF7A8CA8);
@@ -268,11 +294,11 @@ public class OmegaOverlay {
         field.setCursorVisible(true);
         field.setGravity(Gravity.TOP | Gravity.START);
         field.setHorizontallyScrolling(false);
-        field.setPadding(dp(activity, 8), dp(activity, 6), dp(activity, 8), dp(activity, 6));
-        field.setBackground(rounded(0xFF0B111B, 0xFF2D405C, dp(activity, 8), dp(activity, 1)));
+        field.setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6));
+        field.setBackground(rounded(0xFF0B111B, 0xFF2D405C, dp(ctx, 8), dp(ctx, 1)));
         LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fieldLp.setMargins(0, dp(activity, 4), 0, dp(activity, 4));
+        fieldLp.setMargins(0, dp(ctx, 4), 0, dp(ctx, 4));
         field.setLayoutParams(fieldLp);
         field.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
@@ -284,7 +310,7 @@ public class OmegaOverlay {
         field.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent event) {
                 if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    showIme(activity, field);
+                    showImeNow(v.getContext(), (EditText) v);
                 }
                 return false;
             }
@@ -292,29 +318,29 @@ public class OmegaOverlay {
         panel.addView(field);
         scriptField = field;
 
-        // Статус
-        TextView status = new TextView(activity);
+        // Status
+        TextView status = new TextView(ctx);
         status.setText("Ready");
         status.setTextSize(11);
         status.setTextColor(0xFFA9E6B0);
         status.setMaxLines(6);
-        status.setPadding(dp(activity, 4), dp(activity, 4), dp(activity, 4), dp(activity, 4));
+        status.setPadding(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 4));
         status.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         panel.addView(status);
         statusView = status;
 
-        // Кнопка Run
-        Button run = new Button(activity);
+        // Run
+        Button run = new Button(ctx);
         run.setText("Run");
         run.setAllCaps(false);
         run.setTextSize(14);
         run.setTextColor(0xFFFFFFFF);
         run.setClickable(true);
-        run.setBackground(rounded(0xFF0F6B4F, 0xFF3FC58E, dp(activity, 8), dp(activity, 1)));
+        run.setBackground(rounded(0xFF0F6B4F, 0xFF3FC58E, dp(ctx, 8), dp(ctx, 1)));
         LinearLayout.LayoutParams runLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 44));
-        runLp.setMargins(0, dp(activity, 6), 0, 0);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 44));
+        runLp.setMargins(0, dp(ctx, 6), 0, 0);
         run.setLayoutParams(runLp);
         run.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { runPressed(); }
@@ -329,45 +355,66 @@ public class OmegaOverlay {
         collapsed.setVisibility(View.VISIBLE);
     }
 
-    private static void showIme(final Context ctx, final EditText field) {
-        if (field == null) return;
-        field.post(new Runnable() {
-            @Override public void run() {
-                try {
-                    field.requestFocus();
-                    field.setSelection(field.getText().length());
-                    InputMethodManager imm = (InputMethodManager)
-                            ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                    if (imm != null) {
-                        imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "showIme failed: " + t);
-                }
-            }
-        });
-    }
-
-    private static void setPanelOpen(Context ctx, boolean open) {
+    private static void setPanelOpen(boolean open) {
         if (panelView == null || collapsedView == null) return;
         panelOpen = open;
+        Context ctx = overlayRoot != null ? overlayRoot.getContext() : null;
+
         if (open) {
             collapsedView.setVisibility(View.GONE);
             panelView.setVisibility(View.VISIBLE);
-            if (overlayRoot != null) overlayRoot.bringToFront();
-            showIme(ctx, scriptField);
         } else {
-            try {
-                InputMethodManager imm = (InputMethodManager)
-                        ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (imm != null && scriptField != null) {
-                    imm.hideSoftInputFromWindow(scriptField.getWindowToken(), 0);
-                }
-            } catch (Throwable ignored) {}
+            if (ctx != null) hideIme(ctx, scriptField);
             panelView.setVisibility(View.GONE);
             collapsedView.setVisibility(View.VISIBLE);
-            if (overlayRoot != null) overlayRoot.bringToFront();
         }
+
+        applyWindowFlags();
+
+        if (open && ctx != null) {
+            final Context fctx = ctx;
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    showImeNow(fctx, scriptField);
+                }
+            }, 150);
+        }
+    }
+
+    private static void applyWindowFlags() {
+        if (!wmMode || wmEx == null || wmParams == null || overlayRoot == null) return;
+        if (panelOpen) {
+            wmParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            wmParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        } else {
+            wmParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            wmParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        }
+        try {
+            wmEx.updateViewLayout(overlayRoot, wmParams);
+        } catch (Throwable t) {
+            Log.w(TAG, "updateViewLayout failed: " + t);
+        }
+    }
+
+    private static void showImeNow(Context ctx, EditText field) {
+        if (ctx == null || field == null) return;
+        try {
+            field.requestFocus();
+            field.setSelection(field.getText().length());
+            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(field, InputMethodManager.SHOW_IMPLICIT);
+        } catch (Throwable t) {
+            Log.w(TAG, "showIme failed: " + t);
+        }
+    }
+
+    private static void hideIme(Context ctx, EditText field) {
+        if (ctx == null || field == null) return;
+        try {
+            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(field.getWindowToken(), 0);
+        } catch (Throwable ignored) {}
     }
 
     private static void runPressed() {
@@ -412,25 +459,30 @@ public class OmegaOverlay {
     private static class DragTouchListener implements View.OnTouchListener {
         private final boolean toggleOnTap;
         private float downRawX, downRawY;
-        private int startLeft, startTop;
+        private int startX, startY;
         private boolean moved;
 
         DragTouchListener(boolean toggleOnTap) { this.toggleOnTap = toggleOnTap; }
 
         @Override public boolean onTouch(View v, MotionEvent e) {
             if (overlayRoot == null) return false;
-            ViewGroup.LayoutParams raw = overlayRoot.getLayoutParams();
-            if (!(raw instanceof FrameLayout.LayoutParams)) return false;
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
-            int action = e.getActionMasked();
             Context ctx = v.getContext();
+            int action = e.getActionMasked();
             int slop = ViewConfiguration.get(ctx).getScaledTouchSlop();
 
             if (action == MotionEvent.ACTION_DOWN) {
                 downRawX = e.getRawX();
                 downRawY = e.getRawY();
-                startLeft = lp.leftMargin;
-                startTop = lp.topMargin;
+                if (wmMode && wmParams != null) {
+                    startX = wmParams.x;
+                    startY = wmParams.y;
+                } else {
+                    ViewGroup.LayoutParams raw = overlayRoot.getLayoutParams();
+                    if (raw instanceof FrameLayout.LayoutParams) {
+                        startX = ((FrameLayout.LayoutParams) raw).leftMargin;
+                        startY = ((FrameLayout.LayoutParams) raw).topMargin;
+                    }
+                }
                 moved = false;
                 return true;
             } else if (action == MotionEvent.ACTION_MOVE) {
@@ -440,17 +492,29 @@ public class OmegaOverlay {
                 if (moved) {
                     int w = overlayRoot.getWidth();
                     int h = overlayRoot.getHeight();
-                    android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-                    int maxLeft = Math.max(0, dm.widthPixels - (w > 0 ? w : dp(ctx, 60)));
-                    int maxTop = Math.max(0, dm.heightPixels - (h > 0 ? h : dp(ctx, 60)));
-                    lp.leftMargin = Math.max(0, Math.min(maxLeft, startLeft + Math.round(dx)));
-                    lp.topMargin = Math.max(0, Math.min(maxTop, startTop + Math.round(dy)));
-                    overlayRoot.setLayoutParams(lp);
+                    DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                    int maxX = Math.max(0, dm.widthPixels - (w > 0 ? w : dp(ctx, 64)));
+                    int maxY = Math.max(0, dm.heightPixels - (h > 0 ? h : dp(ctx, 64)));
+                    int nx = Math.max(0, Math.min(maxX, startX + Math.round(dx)));
+                    int ny = Math.max(0, Math.min(maxY, startY + Math.round(dy)));
+                    if (wmMode && wmEx != null && wmParams != null) {
+                        wmParams.x = nx;
+                        wmParams.y = ny;
+                        try { wmEx.updateViewLayout(overlayRoot, wmParams); } catch (Throwable ignored) {}
+                    } else {
+                        ViewGroup.LayoutParams raw = overlayRoot.getLayoutParams();
+                        if (raw instanceof FrameLayout.LayoutParams) {
+                            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+                            lp.leftMargin = nx;
+                            lp.topMargin = ny;
+                            overlayRoot.setLayoutParams(lp);
+                        }
+                    }
                 }
                 return true;
             } else if (action == MotionEvent.ACTION_UP) {
                 if (!moved && toggleOnTap) {
-                    setPanelOpen(ctx, !panelOpen);
+                    setPanelOpen(!panelOpen);
                 }
                 return true;
             } else if (action == MotionEvent.ACTION_CANCEL) {
