@@ -61,6 +61,13 @@ jobs:
           echo "ANDROID_JAR=${SDK_ROOT}/platforms/android-35/android.jar" >> "$GITHUB_ENV"
           echo "${SDK_ROOT}/build-tools/35.0.0" >> "$GITHUB_PATH"
 
+      - name: Set up Android NDK
+        uses: ntlld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r26b
+          add-to-path: true
+
       - name: Download apktool and baksmali tools
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -96,26 +103,45 @@ jobs:
           fi
           head -n 120 lua_symbols.txt || true
 
+      - name: Build native Omega .so
+        run: |
+          set -euo pipefail
+          cmake -S src/main/cpp -B build_so \
+            -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build_so -j4
+          ls -lh build_so/out/libomega_native.so
+
       - name: Decode APK with apktool
         run: |
           set -euo pipefail
           java -jar tools/apktool.jar d -f roblox.apk -o decoded
 
-      - name: Compile OmegaOverlay.java to smali
+      - name: Compile Omega Java classes to smali
         run: |
           set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           mkdir -p classes dexout smali_out
-          javac -source 8 -target 8 -cp "$ANDROID_JAR" -d classes src/com/roblox/client/OmegaOverlay.java
-          d8 --lib "$ANDROID_JAR" --min-api 24 --output dexout classes/com/roblox/client/*.class
+          javac -cp "$ANDROID_JAR" -d classes src/com/roblox/client/*.java
+          "$SDK_ROOT/build-tools/35.0.0/d8" --lib "$ANDROID_JAR" --min-api 24 --output dexout classes/com/roblox/client/*.class
           java -jar tools/baksmali.jar d dexout/classes.dex -o smali_out
           mkdir -p decoded/smali/com/roblox/client
-          cp smali_out/com/roblox/client/OmegaOverlay*.smali decoded/smali/com/roblox/client/
-          ls -la decoded/smali/com/roblox/client/OmegaOverlay*.smali
+          cp smali_out/com/roblox/client/*.smali decoded/smali/com/roblox/client/
+          ls -la decoded/smali/com/roblox/client/
 
       - name: Patch RobloxApplication smali
         run: |
           set -euo pipefail
           python3 scripts/patch_smali.py decoded
+
+      - name: Copy native .so into decoded APK
+        run: |
+          set -euo pipefail
+          mkdir -p decoded/lib/arm64-v8a
+          cp build_so/out/libomega_native.so decoded/lib/arm64-v8a/
+          ls -lh decoded/lib/arm64-v8a/libomega_native.so
 
       - name: Rebuild APK
         run: |
@@ -126,14 +152,15 @@ jobs:
       - name: Align, sign and verify
         run: |
           set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           zipalign -p -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore "$RUNNER_TEMP/omega.keystore" \
             -storepass omega123 -keypass omega123 -alias omega \
             -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Omega" >/dev/null 2>&1
-          apksigner sign --ks "$RUNNER_TEMP/omega.keystore" \
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/omega.keystore" \
             --ks-pass pass:omega123 --key-pass pass:omega123 \
             --out omega.apk aligned.apk
-          apksigner verify --verbose omega.apk
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose omega.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
