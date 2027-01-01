@@ -234,4 +234,162 @@ public class OmegaOverlay {
         run.setTextSize(14);
         run.setTextColor(0xFFFFFFFF);
         run.setBackground(rounded(0xFF0F6B4F, 0xFF3FC58E, dp(activity, 8), dp(activity, 1)));
-        LinearLayout.Layout
+        LinearLayout.LayoutParams runLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 44));
+        runLp.setMargins(0, dp(activity, 6), 0, 0);
+        run.setLayoutParams(runLp);
+        run.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { runPressed(); }
+        });
+        panel.addView(run);
+
+        root.addView(collapsed);
+        root.addView(panel);
+
+        panelOpen = false;
+        panel.setVisibility(View.GONE);
+        collapsed.setVisibility(View.VISIBLE);
+    }
+
+    private static void setPanelOpen(Context ctx, boolean open) {
+        if (panelView == null || collapsedView == null) return;
+        panelOpen = open;
+        if (open) {
+            collapsedView.setVisibility(View.GONE);
+            panelView.setVisibility(View.VISIBLE);
+            if (scriptField != null) scriptField.requestFocus();
+            try {
+                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null && scriptField != null) imm.showSoftInput(scriptField, 0);
+            } catch (Throwable ignored) {}
+            panelView.post(new Runnable() {
+                @Override public void run() {
+                    if (overlayRoot == null) return;
+                    ViewGroup.LayoutParams raw = overlayRoot.getLayoutParams();
+                    if (raw instanceof FrameLayout.LayoutParams) {
+                        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+                        Context c = overlayRoot.getContext();
+                        int maxLeft = Math.max(0, c.getResources().getDisplayMetrics().widthPixels - overlayRoot.getWidth());
+                        if (lp.leftMargin > maxLeft) {
+                            lp.leftMargin = maxLeft;
+                            overlayRoot.setLayoutParams(lp);
+                        }
+                    }
+                }
+            });
+        } else {
+            try {
+                InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null && scriptField != null) {
+                    imm.hideSoftInputFromWindow(scriptField.getWindowToken(), 0);
+                }
+            } catch (Throwable ignored) {}
+            panelView.setVisibility(View.GONE);
+            collapsedView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private static void runPressed() {
+        if (scriptField == null) return;
+        String script = scriptField.getText().toString();
+        if (script.trim().length() == 0) {
+            setStatus("Empty script", true);
+            return;
+        }
+        savedScript = script;
+        Log.i(TAG, "RUN len=" + script.length());
+        int logLen = Math.min(script.length(), 3000);
+        Log.i(TAG, "SCRIPT_BEGIN\n" + script.substring(0, logLen) + "\nSCRIPT_END");
+        setStatus("Running (" + script.length() + " chars)...", false);
+        try {
+            Class<?> nativeCls = Class.forName("com.roblox.client.OmegaNative");
+            Method run = nativeCls.getMethod("run", String.class);
+            Object res = run.invoke(null, script);
+            setStatus(res == null ? "OK" : "OK: " + res, false);
+            Log.i(TAG, "Native run returned: " + res);
+        } catch (ClassNotFoundException e) {
+            setStatus("Demo: script accepted (" + script.length() + " chars). Lua VM hook not installed yet.", false);
+        } catch (Throwable t) {
+            Throwable cause = t.getCause() != null ? t.getCause() : t;
+            setStatus("ERROR: " + cause.getClass().getSimpleName() + ": " + cause.getMessage(), true);
+            Log.e(TAG, "Run failed", cause);
+        }
+    }
+
+    private static void setStatus(final String msg, final boolean error) {
+        Log.i(TAG, "STATUS: " + msg);
+        if (statusView == null) return;
+        statusView.post(new Runnable() {
+            @Override public void run() {
+                if (statusView == null) return;
+                statusView.setText(msg);
+                statusView.setTextColor(error ? 0xFFFF8A8A : 0xFFA9E6B0);
+            }
+        });
+    }
+
+    private static class DragTouchListener implements View.OnTouchListener {
+        private final boolean toggleOnTap;
+        private float downRawX, downRawY;
+        private int startLeft, startTop;
+        private boolean moved;
+
+        DragTouchListener(boolean toggleOnTap) { this.toggleOnTap = toggleOnTap; }
+
+        @Override public boolean onTouch(View v, MotionEvent e) {
+            if (overlayRoot == null) return false;
+            ViewGroup.LayoutParams raw = overlayRoot.getLayoutParams();
+            if (!(raw instanceof FrameLayout.LayoutParams)) return false;
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+            int action = e.getActionMasked();
+            Context ctx = v.getContext();
+            int slop = ViewConfiguration.get(ctx).getScaledTouchSlop();
+
+            if (action == MotionEvent.ACTION_DOWN) {
+                downRawX = e.getRawX();
+                downRawY = e.getRawY();
+                startLeft = lp.leftMargin;
+                startTop = lp.topMargin;
+                moved = false;
+                return true;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                float dx = e.getRawX() - downRawX;
+                float dy = e.getRawY() - downRawY;
+                if (Math.abs(dx) > slop || Math.abs(dy) > slop) moved = true;
+                if (moved) {
+                    int w = overlayRoot.getWidth();
+                    int h = overlayRoot.getHeight();
+                    android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                    int maxLeft = Math.max(0, dm.widthPixels - (w > 0 ? w : dp(ctx, 60)));
+                    int maxTop = Math.max(0, dm.heightPixels - (h > 0 ? h : dp(ctx, 60)));
+                    lp.leftMargin = Math.max(0, Math.min(maxLeft, startLeft + Math.round(dx)));
+                    lp.topMargin = Math.max(0, Math.min(maxTop, startTop + Math.round(dy)));
+                    overlayRoot.setLayoutParams(lp);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (!moved && toggleOnTap) {
+                    setPanelOpen(ctx, !panelOpen);
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                moved = false;
+                return false;
+            }
+            return false;
+        }
+    }
+
+    private static int dp(Context ctx, int v) {
+        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    private static GradientDrawable rounded(int fill, int stroke, float radius, int strokeWidth) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setColor(fill);
+        d.setCornerRadius(radius);
+        if (strokeWidth > 0) d.setStroke(strokeWidth, stroke);
+        return d;
+    }
+}
