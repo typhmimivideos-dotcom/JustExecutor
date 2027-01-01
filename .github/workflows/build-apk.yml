@@ -61,15 +61,16 @@ jobs:
           echo "ANDROID_JAR=${SDK_ROOT}/platforms/android-35/android.jar" >> "$GITHUB_ENV"
           echo "${SDK_ROOT}/build-tools/35.0.0" >> "$GITHUB_PATH"
 
-      - name: Download apktool and smali tools
+      - name: Download apktool and baksmali tools
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p tools
           python3 scripts/get_asset.py iBotPeaches/Apktool latest '^apktool_.*\.jar$' tools/apktool.jar
-          python3 scripts/get_asset.py google/smali latest '^smali-.*\.jar$' tools/smali.jar
-          python3 scripts/get_asset.py google/smali latest '^baksmali-.*\.jar$' tools/baksmali.jar
+          curl -fL --retry 5 --retry-delay 5 \
+            "https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat-release.jar" \
+            -o tools/baksmali.jar
           ls -lh tools
 
       - name: Download target Roblox APK
