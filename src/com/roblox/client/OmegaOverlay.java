@@ -49,25 +49,23 @@ public class OmegaOverlay {
     private static TextView statusView;
     private static EditText scriptField;
     private static Activity currentActivity;
-    private static Application appRef;
 
     public static synchronized void install(Context context) {
         if (installed) return;
         Application app = resolveApplication(context);
         if (app == null) {
-            Log.i(TAG, "Application context not ready in install(); scheduling retry");
+            Log.i(TAG, "Application not ready in install(); scheduling retry");
             scheduleRetry();
             return;
         }
         installed = true;
-        appRef = app;
         app.registerActivityLifecycleCallbacks(new Lifecycle());
         Log.i(TAG, "OmegaOverlay installed on " + app.getClass().getName());
 
         if (canDrawOverlays(app)) {
             tryAttachWindowOverlay(app);
         } else {
-            Log.w(TAG, "SYSTEM_ALERT_WINDOW not granted yet; waiting for Activity fallback");
+            Log.w(TAG, "SYSTEM_ALERT_WINDOW not granted yet; will attach on Activity");
         }
     }
 
@@ -122,10 +120,7 @@ public class OmegaOverlay {
         if (overlayRoot != null || wmMode) return;
         try {
             WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
-            if (wm == null) {
-                Log.e(TAG, "WindowManager null");
-                return;
-            }
+            if (wm == null) return;
             buildUi(ctx);
 
             int type = (Build.VERSION.SDK_INT >= 26)
@@ -153,32 +148,10 @@ public class OmegaOverlay {
             wmEx = wm;
             wmParams = lp;
             wmMode = true;
-            Log.i(TAG, "Window overlay attached type=" + type + " flags=0x" + Integer.toHexString(flags));
+            Log.i(TAG, "Window overlay attached type=" + type);
         } catch (Throwable t) {
             Log.e(TAG, "Window overlay attach failed", t);
             overlayRoot = null;
-        }
-    }
-
-    private static class Lifecycle implements Application.ActivityLifecycleCallbacks {
-        @Override public void onActivityCreated(Activity a, Bundle b) {}
-        @Override public void onActivityStarted(Activity a) {}
-        @Override public void onActivityResumed(Activity a) {
-            if (!PKG.equals(a.getPackageName())) return;
-            currentActivity = a;
-            if (overlayRoot == null && !wmMode) {
-                if (canDrawOverlays(a)) {
-                    tryAttachWindowOverlay(a);
-                } else {
-                    attachDecorOverlay(a);
-                }
-            }
-        }
-        @Override public void onActivityPaused(Activity a) {}
-        @Override public void onActivityStopped(Activity a) {}
-        @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
-        @Override public void onActivityDestroyed(Activity a) {
-            if (currentActivity == a) currentActivity = null;
         }
     }
 
@@ -203,12 +176,55 @@ public class OmegaOverlay {
         }
     }
 
+    private static void detachOverlay() {
+        if (overlayRoot != null) {
+            try {
+                if (wmMode && wmEx != null) {
+                    wmEx.removeView(overlayRoot);
+                } else {
+                    ViewParent p = overlayRoot.getParent();
+                    if (p instanceof ViewGroup) ((ViewGroup) p).removeView(overlayRoot);
+                }
+            } catch (Throwable ignored) {}
+        }
+        overlayRoot = null;
+        collapsedView = null;
+        panelView = null;
+        statusView = null;
+        scriptField = null;
+        wmMode = false;
+        wmEx = null;
+        wmParams = null;
+    }
+
+    private static class Lifecycle implements Application.ActivityLifecycleCallbacks {
+        @Override public void onActivityCreated(Activity a, Bundle b) {}
+        @Override public void onActivityStarted(Activity a) {}
+        @Override public void onActivityResumed(Activity a) {
+            if (!PKG.equals(a.getPackageName())) return;
+            currentActivity = a;
+            Log.i(TAG, "onActivityResumed: " + a.getClass().getName());
+            if (overlayRoot == null) {
+                if (canDrawOverlays(a)) tryAttachWindowOverlay(a);
+                else attachDecorOverlay(a);
+            } else if (!wmMode && canDrawOverlays(a)) {
+                detachOverlay();
+                tryAttachWindowOverlay(a);
+            }
+        }
+        @Override public void onActivityPaused(Activity a) {}
+        @Override public void onActivityStopped(Activity a) {}
+        @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+        @Override public void onActivityDestroyed(Activity a) {
+            if (currentActivity == a) currentActivity = null;
+        }
+    }
+
     private static void buildUi(Context ctx) {
         FrameLayout root = new FrameLayout(ctx);
         root.setClickable(true);
         overlayRoot = root;
 
-        // Свёрнутая кнопка Ω
         TextView collapsed = new TextView(ctx);
         collapsed.setText("Ω");
         collapsed.setTextSize(20);
@@ -223,7 +239,6 @@ public class OmegaOverlay {
         collapsed.setLayoutParams(collapsedLp);
         collapsedView = collapsed;
 
-        // Панель
         LinearLayout panel = new LinearLayout(ctx);
         panel.setClickable(true);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -238,7 +253,6 @@ public class OmegaOverlay {
         panel.setLayoutParams(panelLp);
         panelView = panel;
 
-        // Header
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -275,7 +289,6 @@ public class OmegaOverlay {
         header.addView(close);
         panel.addView(header);
 
-        // EditText
         EditText field = new EditText(ctx);
         field.setText(savedScript);
         field.setHint("Lua script...");
@@ -318,7 +331,6 @@ public class OmegaOverlay {
         panel.addView(field);
         scriptField = field;
 
-        // Status
         TextView status = new TextView(ctx);
         status.setText("Ready");
         status.setTextSize(11);
@@ -330,7 +342,6 @@ public class OmegaOverlay {
         panel.addView(status);
         statusView = status;
 
-        // Run
         Button run = new Button(ctx);
         run.setText("Run");
         run.setAllCaps(false);
@@ -378,6 +389,21 @@ public class OmegaOverlay {
                     showImeNow(fctx, scriptField);
                 }
             }, 150);
+            if (wmMode && overlayRoot != null) {
+                overlayRoot.post(new Runnable() {
+                    @Override public void run() {
+                        if (!wmMode || wmEx == null || wmParams == null || overlayRoot == null) return;
+                        DisplayMetrics dm = overlayRoot.getContext().getResources().getDisplayMetrics();
+                        int w = overlayRoot.getWidth();
+                        int h = overlayRoot.getHeight();
+                        int maxX = Math.max(0, dm.widthPixels - (w > 0 ? w : dp(overlayRoot.getContext(), 320)));
+                        int maxY = Math.max(0, dm.heightPixels - (h > 0 ? h : dp(overlayRoot.getContext(), 320)));
+                        wmParams.x = Math.max(0, Math.min(maxX, wmParams.x));
+                        wmParams.y = Math.max(0, Math.min(maxY, wmParams.y));
+                        try { wmEx.updateViewLayout(overlayRoot, wmParams); } catch (Throwable ignored) {}
+                    }
+                });
+            }
         }
     }
 
