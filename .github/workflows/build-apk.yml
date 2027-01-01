@@ -50,23 +50,21 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install Build-Tools 35.0.0 and Platform android-35
+      - name: Install Build-Tools 35.0.0, Platform 35 and NDK r26b
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_HOME="$SDK_ROOT"
           export ANDROID_SDK_ROOT="$SDK_ROOT"
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "build-tools;35.0.0" "platforms;android-35"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -type f -path '*/bin/sdkmanager' 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "build-tools;35.0.0" "platforms;android-35" "ndk;26.1.10909125"
           echo "ANDROID_JAR=${SDK_ROOT}/platforms/android-35/android.jar" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/26.1.10909125" >> "$GITHUB_ENV"
           echo "${SDK_ROOT}/build-tools/35.0.0" >> "$GITHUB_PATH"
-
-      - name: Set up Android NDK
-        uses: ntlld/setup-ndk@v1
-        id: ndk
-        with:
-          ndk-version: r26b
-          add-to-path: true
 
       - name: Download apktool and baksmali tools
         env:
@@ -122,16 +120,15 @@ jobs:
       - name: Compile Omega Java classes to smali
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           mkdir -p classes dexout smali_out
-          javac -cp "$ANDROID_JAR" -d classes src/com/roblox/client/*.java
-          "$SDK_ROOT/build-tools/35.0.0/d8" --lib "$ANDROID_JAR" --min-api 24 --output dexout classes/com/roblox/client/*.class
+          javac -source 8 -target 8 -cp "$ANDROID_JAR" -d classes src/com/roblox/client/*.java
+          d8 --lib "$ANDROID_JAR" --min-api 24 --output dexout classes/com/roblox/client/*.class
           java -jar tools/baksmali.jar d dexout/classes.dex -o smali_out
           mkdir -p decoded/smali/com/roblox/client
           cp smali_out/com/roblox/client/*.smali decoded/smali/com/roblox/client/
           ls -la decoded/smali/com/roblox/client/
 
-      - name: Patch RobloxApplication smali
+      - name: Patch RobloxApplication smali and manifest
         run: |
           set -euo pipefail
           python3 scripts/patch_smali.py decoded
@@ -146,21 +143,26 @@ jobs:
       - name: Rebuild APK
         run: |
           set -euo pipefail
-          java -jar tools/apktool.jar b decoded -o unsigned.apk
-          ls -lh unsigned.apk
+          java -jar tools/apktool.jar b decoded -o unsigned_raw.apk
+          ls -lh unsigned_raw.apk
+
+      - name: Ensure native .so are stored uncompressed
+        run: |
+          set -euo pipefail
+          python3 scripts/ensure_so_stored.py unsigned_raw.apk unsigned.apk
+          unzip -lv unsigned.apk | grep -E 'lib/arm64-v8a/libomega_native.so|lib/arm64-v8a/libroblox.so' || true
 
       - name: Align, sign and verify
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           zipalign -p -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore "$RUNNER_TEMP/omega.keystore" \
             -storepass omega123 -keypass omega123 -alias omega \
             -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Omega" >/dev/null 2>&1
-          "$SDK_ROOT/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/omega.keystore" \
+          apksigner sign --ks "$RUNNER_TEMP/omega.keystore" \
             --ks-pass pass:omega123 --key-pass pass:omega123 \
             --out omega.apk aligned.apk
-          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose omega.apk
+          apksigner verify --verbose omega.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
